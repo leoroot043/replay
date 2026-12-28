@@ -17,6 +17,8 @@
 #include "mc/world/level/storage/LevelData.h"
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <fstream>
 #include <string>
 #include <system_error>
 #include <type_traits>
@@ -305,6 +307,26 @@ Status launchReplayWorld(Context& c, LaunchWorldRequest const& r) try {
     settings.mSeed->mValue                            = static_cast<uint64_t>(r.seed);
     settings.mDaylightCycle                           = DaylightCycle::LockTime;
     compat::lockReplayWorldGameRules(*settings.mGameRules);
+    if (r.enableServerResourcePacks && !c.mountedPackSpecs.empty() && !c.worldsRoot.empty()) {
+        std::error_code ec;
+        auto const      worldDir = c.worldsRoot / id;
+        std::filesystem::create_directories(worldDir, ec);
+        if (!ec) {
+            std::ofstream out(worldDir / "world_resource_packs.json", std::ios::binary | std::ios::trunc);
+            if (out) {
+                out << "[\n";
+                for (size_t i = 0; i < c.mountedPackSpecs.size(); ++i) {
+                    auto const& [uuid, ver] = c.mountedPackSpecs[i];
+                    int maj = 1, min = 0, pat = 0;
+                    std::sscanf(ver.c_str(), "%d.%d.%d", &maj, &min, &pat);
+                    out << "  {\"pack_id\":\"" << uuid << "\",\"version\":[" << maj << "," << min << "," << pat << "]}";
+                    if (i + 1 < c.mountedPackSpecs.size()) out << ",";
+                    out << "\n";
+                }
+                out << "]\n";
+            }
+        }
+    }
     c.launch = {NativeProgress::Pending, id, {}};
     model->startLocalServerAsync(id, r.worldName.empty() ? "Playback Replay" : r.worldName, settings);
     return okStatus();

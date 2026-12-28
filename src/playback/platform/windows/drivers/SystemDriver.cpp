@@ -257,9 +257,26 @@ Result<std::vector<ResourcePackEntry>> WindowsSystemDriver::activeResourcePacks(
         }
     };
     auto supported = [&](auto& manager) {
-        if constexpr (requires { manager.mGlobalStack; }
-                      && requires { manager.iteratePacks(std::function<void(PackInstance const&)>{}); }) {
-            manager.iteratePacks([&](PackInstance const& p) { append(compat::manifestOf(*p.mPack)); });
+        if constexpr (requires { manager.iteratePacks(std::function<void(PackInstance const&)>{}); }) {
+            manager.iteratePacks([&](PackInstance const& p) {
+                if (p.mPack) append(compat::manifestOf(*p.mPack));
+            });
+            return true;
+        } else if constexpr (requires { manager.mFullStack; }) {
+            if constexpr (requires { manager.mFullStackAccess; }) {
+                std::shared_lock lock(manager.mFullStackAccess);
+                if (manager.mFullStack) {
+                    for (auto const& p : *manager.mFullStack->mStack) {
+                        if (p.mPack) append(compat::manifestOf(*p.mPack));
+                    }
+                }
+            } else {
+                if (manager.mFullStack) {
+                    for (auto const& p : *manager.mFullStack->mStack) {
+                        if (p.mPack) append(compat::manifestOf(*p.mPack));
+                    }
+                }
+            }
             return true;
         } else if constexpr (requires { manager.mUnk828950; manager.mUnk661f94; }) {
             // 26.10.x headers leave ResourcePackManager fields untyped and omit iteratePacks/getStack
@@ -313,8 +330,10 @@ Result<ResourcePackMountReport> WindowsSystemDriver::mountResourcePacks(std::spa
                 auto e = entry(compat::manifestOf(p), 0);
                 if (e.uuid == pack.uuid && e.version == pack.version) found = true;
             });
-            if (found) report.mountedIds.push_back(pack.uuid);
-            else report.failures.push_back(error(ErrorCode::Failed, __func__, pack.uuid));
+            if (found) {
+                report.mountedIds.push_back(pack.uuid);
+                c.mountedPackSpecs.emplace_back(pack.uuid, pack.version);
+            } else report.failures.push_back(error(ErrorCode::Failed, __func__, pack.uuid));
         } catch (...) {
             report.failures.push_back(error(ErrorCode::Failed, __func__, pack.uuid));
         }
@@ -339,6 +358,7 @@ Status WindowsSystemDriver::unmountResourcePacks() try {
     });
     repo.refreshPacks();
     c.mounted.clear();
+    c.mountedPackSpecs.clear();
     refresh(c, false, false, true);
     return okStatus();
 } catch (...) {

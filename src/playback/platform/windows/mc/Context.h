@@ -85,6 +85,7 @@ struct Context {
     uint64_t                                                                transitionTargetSession{};
     std::filesystem::path                                                   worldsRoot;
     std::vector<void const*>                                                mounted;
+    std::vector<std::pair<std::string, std::string>>                        mountedPackSpecs;
     std::map<uint64_t, std::pair<ColumnLease, std::shared_ptr<LevelChunk>>> leases;
     std::map<int64_t, std::pair<void const*, int>>                          itemUse;
     struct Baseline {

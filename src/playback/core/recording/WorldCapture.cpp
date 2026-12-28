@@ -25,6 +25,7 @@
 #include "playback/utils/Log.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <iterator>
@@ -857,15 +858,41 @@ void WorldCapture::onRecordingStarted(game::SessionState const& state, Recording
         syncWorldSessionLocked(state.guard);
         hasAnnouncements = !mAnnouncedPacks.empty();
     }
-    if (hasAnnouncements && bits.has(game::CapBit::PackEmbedding) && embedServerPacksEnabled(mHost.system())) {
+    if ((hasAnnouncements || state.inServer) && bits.has(game::CapBit::PackEmbedding)
+        && embedServerPacksEnabled(mHost.system())) {
         auto packs = mHost.system().activeResourcePacks();
         if (auto* entries = std::get_if<0>(&packs)) active = std::move(*entries);
         else log::warn(mHost.context(), game::errorOf(packs)->reason);
     }
     std::lock_guard lock(mMutex);
-    std::erase_if(active, [this](auto const& pack) {
-        return pack.path.empty() || !mAnnouncedPacks.contains(core::io::packs::packKey(pack.uuid, pack.version));
-    });
+    size_t const    activeCount = active.size();
+    auto            isBuiltinPath = [](std::string_view p) {
+        std::string lower;
+        lower.reserve(p.size());
+        for (unsigned char ch : p) lower.push_back(ch == '\\' ? '/' : static_cast<char>(std::tolower(ch)));
+        return lower.find("/data/resource_packs/") != std::string::npos
+            || lower.find("data/resource_packs/") == 0;
+    };
+    if (!mAnnouncedPacks.empty()) {
+        std::erase_if(active, [this](auto const& pack) {
+            return pack.path.empty() || !mAnnouncedPacks.contains(core::io::packs::packKey(pack.uuid, pack.version));
+        });
+    } else if (state.inServer) {
+        // Fallback when 1.26.x ResourcePacksInfo/Stack wire layout changed or capture attached post-join:
+        // keep all active non-builtin packs (e.g. server_resource_packs / custom packs).
+        std::erase_if(active, [&](auto const& pack) {
+            return pack.path.empty() || isBuiltinPath(pack.path);
+        });
+    } else {
+        active.clear();
+    }
+    log::info(
+        mHost.context(),
+        "PackEmbedding: inServer=" + std::string(state.inServer ? "true" : "false")
+            + " announced=" + std::to_string(mAnnouncedPacks.size())
+            + " active=" + std::to_string(activeCount)
+            + " embedded=" + std::to_string(active.size())
+    );
     mPacks = std::move(active);
     mPassiveCache.clearSyntheticConfigurationPackets();
     resetCaptureCachesLocked();
