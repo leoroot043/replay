@@ -313,35 +313,51 @@ ChunkDrainStatus ChunkInjectionQueue::drain(
     };
     try {
         if (mPackets.empty() && mPending.empty() && (mBulk || mLanding.empty())) return Status::Idle;
+        std::vector<Column> timedOutColumns;
         for (auto const& [column, since] : mWaitingSince) {
             if (now >= since && uint64_t(now) - uint64_t(since) >= kWaitLimitNs) {
                 auto const [dim, x, z] = column;
                 auto const waitedMs    = (uint64_t(now) - uint64_t(since)) / 1'000'000ull;
-                playback::log::error(
+                playback::log::warn(
                     game::activeContext(),
-                    "ChunkInjectionQueue: timed out waiting for column ({}, {}, {}) readiness ({}ms)",
+                    "ChunkInjectionQueue: skipping timed-out column ({}, {}, {}) readiness ({}ms)",
                     dim,
                     x,
                     z,
                     waitedMs
                 );
-                return fail();
+                timedOutColumns.push_back(column);
             }
         }
         for (auto const& [column, since] : mSubChunkBusySince) {
             if (now >= since && uint64_t(now) - uint64_t(since) >= kWaitLimitNs) {
                 auto const [dim, x, z] = column;
                 auto const waitedMs    = (uint64_t(now) - uint64_t(since)) / 1'000'000ull;
-                playback::log::error(
+                playback::log::warn(
                     game::activeContext(),
-                    "ChunkInjectionQueue: timed out waiting for subchunk slot on ({}, {}, {}) (Busy {}ms)",
+                    "ChunkInjectionQueue: skipping timed-out subchunk slot on ({}, {}, {}) (Busy {}ms)",
                     dim,
                     x,
                     z,
                     waitedMs
                 );
-                return fail();
+                timedOutColumns.push_back(column);
             }
+        }
+        if (!timedOutColumns.empty()) {
+            for (auto const& column : timedOutColumns) {
+                mWaitingSince.erase(column);
+                mSubChunkBusySince.erase(column);
+                mPending.erase(column);
+                mReloadingBases.erase(column);
+                mLanding.erase(column);
+                for (auto it = mPackets.begin(); it != mPackets.end();) {
+                    it->columns.erase(column);
+                    if (it->columns.empty()) it = mPackets.erase(it);
+                    else ++it;
+                }
+            }
+            if (mPackets.empty() && mPending.empty() && (mBulk || mLanding.empty())) return Status::Idle;
         }
         size_t budget = (exportSeek || mBulk) ? 256u
                                               : (deadline.has_value() ? std::numeric_limits<size_t>::max() : 32u);
